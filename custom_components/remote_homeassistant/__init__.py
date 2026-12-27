@@ -36,8 +36,10 @@ from homeassistant.core import (Context, EventOrigin, HomeAssistant, callback,
                                 split_entity_id)
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from .registry_metadata import RegistryMetadata
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.entity import entity_sources
 from homeassistant.helpers.reload import async_integration_yaml_config
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
@@ -347,6 +349,7 @@ class RemoteConnection:
         self._handlers = {}
         self._remove_listener = None
         self.proxy_services = ProxyServices(hass, config_entry, self)
+        self.registry_metadata = RegistryMetadata(hass, config_entry)
 
         self.set_connection_state(STATE_CONNECTING)
 
@@ -537,6 +540,7 @@ class RemoteConnection:
     async def _disconnected(self):
         # Remove all published entries
         for entity in self._entities:
+            self._remove_entity_source(entity)
             self._hass.states.async_remove(entity)
         if self._heartbeat_task is not None:
             self._heartbeat_task.cancel()
@@ -554,6 +558,22 @@ class RemoteConnection:
         self._all_entity_names = set()
         if not self._is_stopping:
             asyncio.ensure_future(self.async_connect())
+
+    def _register_entity_source(self, entity_id):
+        """Expose mirrored entities to Core's action target discovery."""
+        entity_sources(self._hass).setdefault(
+            entity_id,
+            {"domain": DOMAIN, "config_entry": self._entry.entry_id},
+        )
+
+    def _remove_entity_source(self, entity_id):
+        """Remove only metadata owned by this connection."""
+        sources = entity_sources(self._hass)
+        if sources.get(entity_id) == {
+            "domain": DOMAIN,
+            "config_entry": self._entry.entry_id,
+        }:
+            sources.pop(entity_id)
 
     async def _recv(self):
         while self._connection is not None and not self._connection.closed:
@@ -726,11 +746,14 @@ class RemoteConnection:
                 except ValueError:
                     pass
 
+            source_entity_id = entity_id
+            attr = dict(attr)
             entity_id = self._prefixed_entity_id(entity_id)
 
             # Add local unique id
             domain, object_id = split_entity_id(entity_id)
             attr['unique_id'] = f"{self._entry.unique_id[:16]}_{entity_id}"
+            metadata_properties = self.registry_metadata.registration(source_entity_id, attr)
             raw_friendly_name = attr.get("friendly_name")
             orig_name = (
                 self._prefixed_entity_friendly_name(raw_friendly_name)
@@ -738,12 +761,13 @@ class RemoteConnection:
                 else object_id.replace("_", " ").title()
             )
             entity_registry = er.async_get(self._hass)
-            entity_registry.async_get_or_create(
+            registry_entry = entity_registry.async_get_or_create(
                 domain=domain,
                 platform='remote_homeassistant',
                 unique_id=attr['unique_id'],
                 suggested_object_id=object_id,
                 original_name=orig_name,
+                **metadata_properties,
             )
 
             # Add local customization data
@@ -757,6 +781,7 @@ class RemoteConnection:
                     attr[attrId] = self._full_picture_url(value)
 
             self._entities.add(entity_id)
+            self._register_entity_source(entity_id)
             self._hass.states.async_set(entity_id, state, attr)
 
         def fire_event(message):
@@ -772,11 +797,13 @@ class RemoteConnection:
                 entity_id = data["entity_id"]
                 if not data["new_state"]:
                     entity_id = self._prefixed_entity_id(entity_id)
-                    # entity was removed in the remote instance
-                    with suppress(ValueError, AttributeError, KeyError):
-                        self._entities.remove(entity_id)
+                    # Only remove a state published by this remote connection.
                     with suppress(ValueError, AttributeError, KeyError):
                         self._all_entity_names.remove(entity_id)
+                    if entity_id not in self._entities:
+                        return
+                    self._entities.remove(entity_id)
+                    self._remove_entity_source(entity_id)
                     self._hass.states.async_remove(entity_id)
                     return
 
@@ -817,6 +844,23 @@ class RemoteConnection:
         for event in self._subscribe_events:
             await self.call(fire_event, "subscribe_events", event_type=event)
 
-        await self.call(got_states, "get_states")
+        async def got_entities(message):
+            if message.get("success"):
+                self.registry_metadata.entities = {
+                    row["entity_id"]: row for row in message["result"]
+                }
+            await self.call(got_states, "get_states")
+
+        async def got_devices(message):
+            if message.get("success"):
+                self.registry_metadata.devices = {
+                    row["id"]: row for row in message["result"]
+                }
+            await self.call(got_entities, "config/entity_registry/list")
+
+        if self.registry_metadata.enabled:
+            await self.call(got_devices, "config/device_registry/list")
+        else:
+            await self.call(got_states, "get_states")
 
         await self.proxy_services.load()

@@ -1,0 +1,24 @@
+name: Maintained metadata compatibility
+'on':
+  push:
+    branches: [codex/maintained-main]
+  pull_request:
+    branches: [codex/maintained-main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  metadata-compatibility:
+    if: github.repository == 'Wheemer/remote_homeassistant'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14'
+      - name: Install test requirements
+        run: pip install -r requirements_test.txt
+      - name: Registry identity and metadata contract
+        run: pytest -q --tb=short
+      - name: Required installed behavior remains wired in
+        run: python tests/check_downstream_contract.py

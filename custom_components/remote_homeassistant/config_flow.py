@@ -262,7 +262,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             return self.async_abort(reason="not_supported")
 
         if user_input is not None:
-            self.options = user_input.copy()
+            self.options = {**self.config_entry.options, **user_input}
             return await self.async_step_domain_entity_filters()
 
         domains, _ = self._domains_and_entities()

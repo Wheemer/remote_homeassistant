@@ -1,9 +1,9 @@
 name: Maintained metadata compatibility
 'on':
   push:
-    branches: [codex/maintained-main]
+    branches: [maintained-main]
   pull_request:
-    branches: [codex/maintained-main]
+    branches: [maintained-main]
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,0 +1,32 @@
+name: Check Upstream
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upstream:
+    name: Check Upstream
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Branch includes latest upstream master
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/custom-components/remote_homeassistant.git
+          git fetch upstream master --depth=1
+          if git merge-base --is-ancestor upstream/master HEAD; then
+            echo "OK: HEAD contains upstream/master ($(git rev-parse --short upstream/master))"
+          else
+            behind="$(git rev-list --count HEAD..upstream/master)"
+            echo "Branch is ${behind} commit(s) behind custom-components/master"
+            echo "Merge or rebase onto the latest upstream master before opening the PR."
+            exit 1
+          fi
